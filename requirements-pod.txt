@@ -1,0 +1,29 @@
+# Pinned pod environment — verified working 2026-12-27
+# Serving (vLLM) + training (Unsloth QLoRA) for Qwen3.8-27B on RTX 6000 Ada
+#
+# Install: pip install -r requirements-pod.txt --ignore-installed PyJWT
+#
+# Hard-learned constraints (see .github/skills/runpod-llm-ops/SKILL.md):
+# - torch must be 2.14.0 (2.14.1 inductor breaks with "duplicate template name")
+# - triton must match torch: 3.8.0
+# - vllm 0.36.0 is the version verified to serve Qwen3.8 hybrid DeltaNet arch
+# - transformers 5.18.0 is the max Unsloth accepts (5.27.x breaks it)
+# - huggingface-hub must be >=2.4 for vllm; datasets 4.8.5 pins <2.0 → use newer datasets
+# - setuptools <81 required by some vllm build paths
+
+torch==2.14.0
+triton==3.8.0
+vllm==0.36.0
+transformers==5.18.0
+huggingface-hub>=2.4,<3.0
+unsloth==2026.12.16
+trl==1.20.0
+peft==0.22.0
+accelerate==1.16.0
+bitsandbytes==0.51.0
+datasets>=4.9.0          # needs a release that accepts huggingface-hub 2.x (4.8.5 pins <2.0)
+xformers==0.0.36
+fsspec==2026.2.0
+typer<0.29
+setuptools<81,>=78.1.1
+"hf_transfer"            # fast downloads

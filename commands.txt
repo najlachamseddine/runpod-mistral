@@ -1,0 +1,70 @@
+runpodctl pod list
+
+runpodctl pod logs pxgitkbm7j80oy
+
+pod datacenter: US-WA-1
+pod id: pxgitkbm7j80oy (woujoud-migration, migrated 2026-12-27 from t593s5ao2400u9)
+network volume: 3ors2px1f5 (100 GB, attached)
+
+ssh pxgitkbm7j80oy-644111cc@ssh.runpod.io -i id_ed25519_runpod
+
+# ---------- ON THE POD ----------
+
+# HF cache on network volume (persists across restarts)
+export HF_HOME=/workspace/.cache/huggingface
+export HF_HUB_ENABLE_HF_TRANSFER=1
+
+# Download models
+hf download Qwen/Qwen3.8-27B          # bf16, for QLoRA fine-tuning later
+hf download Qwen/Qwen3.8-27B-FP8      # FP8, for vLLM serving
+
+# Serve model with vLLM (run inside tmux: tmux new -s vllm)
+vllm serve Qwen/Qwen3.8-27B-FP8 \
+  --port 8000 \
+  --max-model-len 32768 \
+  --gpu-memory-utilization 0.90 \
+  --max-num-seqs 200 \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder
+
+# Test inference on the pod
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen3.8-27B-FP8", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100}'
+
+# ---------- ON LOCAL MACHINE ----------
+
+# SSH tunnel to pod (keep running) — MUST use direct IP:port, Runpod proxy (ssh.runpod.io) blocks -L tunnels
+# get current IP/port: GraphQL query pod runtime { ports { ip publicPort privatePort type } } — changes on restart/migration
+ssh -L 8000:localhost:8000 root@195.26.233.87 -p 33639 -i id_ed25519_runpod
+
+# Anthropic API adapter (LiteLLM proxy)
+pip install "litellm[proxy]"
+litellm --model openai/Qwen/Qwen3.8-27B-FP8 --api_base http://localhost:8000/v1 --api_key EMPTY --port 4000
+
+# Point Claude Code at local proxy
+export ANTHROPIC_BASE_URL=http://localhost:4000
+export ANTHROPIC_API_KEY=EMPTY
+export ANTHROPIC_MODEL=Qwen/Qwen3.8-27B-FP8
+claude
+
+# ---------- AFTER POD RESTART (packages are lost, models persist on volume) ----------
+
+# 1. SSH in (check console > Connect for current host, it changes on migration)
+ssh pxgitkbm7j80oy-644111cc@ssh.runpod.io -i id_ed25519_runpod
+
+# 2. ONE-TIME per pod lifetime: copy pinned env + serve script to the volume
+#    (from local machine, with repo cloned here)
+scp -i id_ed25519_runpod requirements-pod.txt .github/skills/runpod-llm-ops/scripts/serve.sh \
+  pxgitkbm7j80oy-644111cc@ssh.runpod.io:/workspace/
+
+# 3. Every restart: one command does install + serve + health check
+bash /workspace/serve.sh            # full setup
+bash /workspace/serve.sh --skip-install   # if env intact
+
+# Manual fallback (if serve.sh missing): install pinned env
+pip install --ignore-installed PyJWT -r /workspace/requirements-pod.txt
+# if inductor "duplicate template name" error (stale files from a bad install):
+#   pip uninstall -y torch triton && pip cache purge && pip install --no-cache-dir "torch==2.14.0" "triton==3.8.0"
+
+# 4. On local: reopen tunnel, then use Cline in VS Code (OpenAI Compatible, http://localhost:8000/v1, model Qwen/Qwen3.8-27B-FP8)
